@@ -3,10 +3,17 @@
 const $ = (id) => document.getElementById(id);
 const baseDeck = window.ECG_CLOZE;
 const metadata = window.ECG_IMAGE_META;
-const imageSources = new Map(Object.entries(window.ECG_PRIVATE_IMAGES || {}));
+const embeddedSources = JSON.parse($("embedded-sources")?.textContent || "{}");
+const imageSources = new Map(Object.entries(embeddedSources));
+const sourceDeck = window.ECG_SOURCE_RECALL.map((entry) => ({
+  ...entry,
+  category:baseDeck.find((card) => card.id === entry.source).category,
+  recall:true, text:[], masks:[], compare:[],
+}));
 const reviewKey = "ecg.cloze.records.v2";
 const ruleKey = "ecg.cloze.rule.v3";
 const customKey = "ecg.cloze.custom.v2";
+const orderKey = "ecg.cloze.order.v1";
 const minute = 60_000;
 const reviewMinutes = {
   intensive: [15, 120, 360, 720, 1440],
@@ -49,7 +56,8 @@ function button(text, action, className) {
 }
 
 function picture(card) {
-  return imageSources.get(card.id) || metadata[card.id]?.sample || "";
+  const id = card.source || card.id;
+  return imageSources.get(id) || metadata[id]?.sample || "";
 }
 
 function allCards() {
@@ -59,11 +67,14 @@ function allCards() {
 }
 
 function textHoles(card) {
+  if (card.recall) return card.rows.map(([cue,answer], index) => ({id:"r" + (index+1), cue, answer}));
   return card.text.flatMap((line, row) => line.flatMap((answer, column) => column % 2
     ? [{ id: "t" + row + "-" + column, answer, cue: "" }] : []));
 }
 
 function variants(card, kind) {
+  if (card.recall) return ["recall", "combined"].includes(kind)
+    ? [{ card, mode:"text", group:0, holes:textHoles(card) }] : [];
   const groups = [...new Set(card.masks.map((mask) => mask.group))];
   const images = picture(card) ? groups.map((group) => ({
     card, mode: "image", group, holes: card.masks.filter((mask) => mask.group === group),
@@ -72,6 +83,8 @@ function variants(card, kind) {
   const written = text.length ? [{ card, mode: "text", group: 0, holes: text }] : [];
   if (kind === "image") return images;
   if (kind === "text") return written;
+  if (kind === "recall") return card.id.startsWith("追加-") ? images : [];
+  if (kind === "combined") return images;
   if (card.id === "005") return [...written, ...images.filter((ticket) =>
     ticket.holes.some((hole) => records[keyFor(ticket, hole)]?.attempts))];
   return images.length ? [...images, ...written.filter((ticket) =>
@@ -100,7 +113,7 @@ function matchesScope(ticket, hole, scope) {
 }
 
 function searchText(card) {
-  return [card.id, card.title, card.category, card.note,
+  return [card.id, card.title, card.category, card.note, ...(card.rows?.flat() || []),
     ...card.text.flat(), ...card.masks.flatMap(({ cue, answer }) => [cue, answer])]
     .join(" ").normalize("NFKC").toLowerCase();
 }
@@ -110,16 +123,21 @@ function makePool() {
   const kind = $("kind").value;
   const category = $("category").value;
   const words = $("search").value.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const tickets = allCards().filter((card) =>
+  return [...sourceDeck, ...allCards()].filter((card) =>
     (!category || card.category === category) && words.every((word) => searchText(card).includes(word))
   ).flatMap((card) => variants(card, kind)).map((ticket) => {
     const target = ticket.holes.filter((hole) => matchesScope(ticket, hole, scope));
-    const tried = target.map((hole) => records[keyFor(ticket, hole)]).filter(Boolean);
-    const rank = tried.some((record) => record.result === "again") ? 0 : tried.length ? 1 : 2;
-    return { ...ticket, target, rank };
+    return { ...ticket, target, scored:new Map(), lastGrade:null };
   }).filter((ticket) => ticket.target.length);
-  return tickets.sort((a,b) => a.rank-b.rank || a.group-b.group
-    || Number(a.mode === "text" && a.card.id !== "005")-Number(b.mode === "text" && b.card.id !== "005"));
+}
+
+function orderPool(tickets, order) {
+  if (order === "source") return tickets.sort((a,b) => a.card.id.localeCompare(b.card.id) || a.group - b.group);
+  for (let i = tickets.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [tickets[i], tickets[j]] = [tickets[j], tickets[i]];
+  }
+  return tickets;
 }
 
 function updateSetup() {
@@ -151,11 +169,11 @@ function refreshCategories() {
 
 function begin(event) {
   event.preventDefault();
-  const candidates = makePool();
+  const candidates = orderPool(makePool(), $("order").value);
   const limit = $("limit").value;
   const queue = limit === "all" ? candidates : candidates.slice(0, Number(limit));
   if (!queue.length) return;
-  session = { queue, position: 0, scored: new Map(), totals: [] };
+  session = { queue, position:0 };
   $("setup").hidden = true;
   $("run").hidden = false;
   $("home").hidden = false;
@@ -163,7 +181,7 @@ function begin(event) {
 }
 
 function home() {
-  cancelTap();
+  if (pendingTap) grade("good");
   session = null;
   activeHole = null;
   activeTrigger = null;
@@ -226,7 +244,7 @@ function createImage(card, className) {
   const img = el("img", "", className);
   img.src = picture(card);
   img.alt = card.title + "の教材画像";
-  const size = metadata[card.id]?.size || card.size;
+  const size = metadata[card.source || card.id]?.size || card.size;
   if (size) [img.width, img.height] = size;
   return img;
 }
@@ -274,7 +292,10 @@ function writtenContent(ticket) {
   const wrapper = el("div");
   const diagram = studyDiagram(ticket.card.id);
   if (diagram) wrapper.append(diagram);
-  const layout = window.ECG_LAYOUTS[ticket.card.id];
+  const layout = ticket.card.recall ? {
+    headers:["思い出す項目", "所見・数値"],
+    rows:ticket.card.rows.map(([cue], index) => [cue, "[" + index + "]"]),
+  } : window.ECG_LAYOUTS[ticket.card.id];
 
   const appendHole = (parent, id) => {
     const hole = ticket.holes.find((candidate) => candidate.id === id);
@@ -326,53 +347,51 @@ function renderTicket() {
   cancelTap();
   activeHole = null;
   activeTrigger = null;
-  lastGrade = null;
   bindings.length = 0;
   const area = $("active-card");
   const ticket = ticketNow();
-  if (!ticket) {
-    $("position").textContent = "";
-    $("remaining").textContent = "";
-    const goodCount = session.totals.filter((grade) => grade === "good").length;
-    area.replaceChildren(el("h2", "学習完了"), el("p", "正解 " + goodCount + "穴・要復習 "
-      + (session.totals.length-goodCount) + "穴"), button("出題設定へ", home, "accent next"));
-    updateBars();
-    return;
-  }
+  lastGrade = ticket.lastGrade;
   const { card, group, mode } = ticket;
   const heading = el("h2", card.title);
   heading.tabIndex = -1;
   const meta = el("div", "", "card-meta");
-  meta.append(el("span", "教材 " + card.id + " · " + card.category),
-    el("span", mode === "image" ? (group ? "画像・別の穴" : "画像") : "文章"));
+  meta.append(el("span", "教材 " + (card.source || card.id) + " · " + card.category),
+    el("span", mode === "image" ? (group ? "画像・別の穴" : "画像") : card.recall ? "詳細" : "要点"));
   const content = mode === "image" ? imageContent(ticket) : writtenContent(ticket);
   const actions = el("div", "", "card-actions");
   const reference = button("出典画像", () => viewReferences([card]), "source-link");
-  reference.hidden = !metadata[card.id] && !picture(card);
+  reference.hidden = !metadata[card.source || card.id] && !picture(card);
   const compare = button("比較する", () => viewReferences([card, ...allCards().filter((candidate) =>
     card.compare.includes(candidate.id))]), "");
   compare.hidden = true;
   const other = variants(card, "image").find((variant) => variant.group !== group);
   const change = button("別の穴を解く", () => {
-    if (session.queue.slice(session.position + 1).some((item) =>
-      item.card.id === card.id && item.mode === "image" && item.group === other.group)) {
-      const index = session.queue.findIndex((item, i) => i > session.position &&
-        item.card.id === card.id && item.mode === "image" && item.group === other.group);
-      const [item] = session.queue.splice(index, 1);
-      session.queue.splice(session.position + 1, 0, item);
-    } else session.queue.splice(session.position + 1, 0, { ...other, target: other.holes });
-    nextTicket();
+    const index = session.queue.findIndex((item) => item.card.id === card.id
+      && item.mode === "image" && item.group === other.group);
+    if (index >= 0) session.position = index;
+    else {
+      session.position++;
+      session.queue.splice(session.position, 0, { ...other, target:other.holes, scored:new Map(), lastGrade:null });
+    }
+    renderTicket();
   });
   change.hidden = true;
   meta.append(reference);
   actions.append(compare, change);
-  const point = el("div", "", "point");
-  point.append(el("strong", "判読のポイント"), card.note || "元画像で答えの位置を確認できます。");
-  point.hidden = true;
-  const next = button("次のカード", nextTicket, "accent next");
-  next.disabled = true;
-  area.replaceChildren(heading, meta, content, point, actions, next);
-  ticket.ui = { point, compare, next, change, other };
+  const original = el("figure", "", "solved-source");
+  original.hidden = true;
+  if (picture(card)) {
+    const preview = createImage(card, "solved-image");
+    preview.loading = "lazy";
+    const expand = button("", () => viewReferences([card]), "source-preview");
+    expand.setAttribute("aria-label", "出典画像を拡大");
+    expand.append(preview);
+    original.append(el("figcaption", "出典画像"), expand);
+  }
+  const results = button("この回の結果", renderRecap, "next");
+  results.hidden = session.position !== session.queue.length-1;
+  area.replaceChildren(heading, meta, content, actions, original, results);
+  ticket.ui = { original, compare, change, other };
   $("position").textContent = (session.position + 1) + " / " + session.queue.length + "枚";
   updateTicketState();
   window.scrollTo(0,0);
@@ -381,7 +400,7 @@ function renderTicket() {
 
 function updateTicketState() {
   const ticket = ticketNow();
-  const results = session.scored;
+  const results = ticket.scored;
   bindings.forEach(({ node, hole, presentation, number }) => {
     const result = results.get(hole.id);
     const state = result || (activeHole?.id === hole.id ? "opened" : "hidden");
@@ -405,11 +424,9 @@ function updateTicketState() {
   const pickers = $("active-card").querySelector(".hole-pickers");
   if (pickers) pickers.hidden = complete;
   $("remaining").textContent = "採点 " + count + " / " + ticket.target.length + "穴";
-  ticket.ui.point.hidden = !complete;
+  ticket.ui.original.hidden = !complete || !picture(ticket.card);
   ticket.ui.compare.hidden = !complete || !ticket.card.compare.length;
   ticket.ui.change.hidden = !complete || !ticket.ui.other;
-  ticket.ui.next.disabled = !complete;
-  if (complete && session.position === session.queue.length - 1) ticket.ui.next.textContent = "結果を見る";
   updateBars();
 }
 
@@ -421,17 +438,11 @@ function updateBars() {
   if (!activeHole) return;
   $("grade-answer").textContent =
     (activeHole.cue ? activeHole.cue + "　" : "") + activeHole.answer;
-  const ticket = ticketNow();
-  const note = ticket.card.note;
-  const leaks = ticket.target.some((hole) => hole.id !== activeHole.id && !session.scored.has(hole.id)
-    && note.includes(hole.answer));
-  $("grade-note").hidden = !note || leaks;
-  $("grade-note").textContent = note;
   // Dock away from the last tap so it stays available for the grading gesture.
   const height = $("grading").getBoundingClientRect().height;
   const low = activeTrigger && activeTrigger.getBoundingClientRect().bottom > innerHeight - height - 8;
   $("grading").classList.toggle("dock-top", Boolean(low));
-  $("undo-bar").classList.toggle("dock-top", Boolean(low));
+  $("grading").style.setProperty("--nav-end", Math.max(0, $("next").getBoundingClientRect().bottom + 4) + "px");
 }
 
 function updateTapFeedback() {
@@ -453,7 +464,8 @@ function grade(result) {
     streak: result === "good" ? (old?.streak || 0) + 1 : 0,
   };
   lastGrade = { id, old, hole };
-  session.scored.set(hole.id, result);
+  ticket.lastGrade = lastGrade;
+  ticket.scored.set(hole.id, result);
   activeHole = null;
   save(reviewKey, records);
   updateTicketState();
@@ -464,18 +476,35 @@ function undo() {
   const { id, old, hole } = lastGrade;
   if (old) records[id] = old;
   else delete records[id];
-  session.scored.delete(hole.id);
+  const ticket = ticketNow();
+  ticket.scored.delete(hole.id);
+  ticket.lastGrade = null;
   lastGrade = null;
   activeHole = hole;
+  activeTrigger = bindings.find((item) => item.hole.id === hole.id && item.presentation !== "mask")?.node;
   save(reviewKey, records);
   updateTicketState();
 }
 
-function nextTicket() {
-  session.totals.push(...session.scored.values());
-  session.position++;
-  session.scored.clear();
+function moveTicket(offset) {
+  if (pendingTap) grade("good");
+  const length = session.queue.length;
+  session.position = (session.position + length + offset) % length;
   renderTicket();
+}
+
+function renderRecap() {
+  if (pendingTap) grade("good");
+  activeHole = null;
+  lastGrade = null;
+  const totals = session.queue.flatMap((ticket) => [...ticket.scored.values()]);
+  const right = totals.filter((result) => result === "good").length;
+  const pending = session.queue.reduce((sum, item) => sum + item.target.length, 0) - totals.length;
+  $("active-card").replaceChildren(el("h2", "この回の結果"),
+    el("p", "○ " + right + "穴・× " + (totals.length-right) + "穴・未採点 " + pending + "穴"),
+    button("カードに戻る", renderTicket, "next"),
+    button("出題設定へ", home, "accent next"));
+  updateBars();
 }
 
 function viewReferences(cards) {
@@ -484,7 +513,7 @@ function viewReferences(cards) {
   body.replaceChildren();
   for (const card of cards) {
     const entry = el("section", "", "reference-entry");
-    entry.append(el("h3", card.id + " " + card.title), el("p", card.note));
+    entry.append(el("h3", (card.source || card.id) + " " + card.title));
     if (picture(card)) {
       const viewport = el("div", "", "viewport");
       const img = createImage(card, "reference-image");
@@ -796,6 +825,8 @@ function migrateSample() {
 
 $("setup-form").addEventListener("submit", begin);
 $("home").addEventListener("click", home);
+$("prev").addEventListener("click", () => moveTicket(-1));
+$("next").addEventListener("click", () => moveTicket(1));
 $("correct").addEventListener("click", () => grade("good"));
 $("wrong").addEventListener("click", () => grade("again"));
 $("close-grade").addEventListener("click", () => { cancelTap(); activeHole = null; updateTicketState(); });
@@ -804,6 +835,8 @@ $("scope").addEventListener("change", updateSetup);
 $("category").addEventListener("change", updateSetup);
 $("kind").addEventListener("change", updateSetup);
 $("search").addEventListener("input", updateSetup);
+$("order").value = read(orderKey, "random") === "source" ? "source" : "random";
+$("order").addEventListener("change", () => save(orderKey, $("order").value));
 const savedRule = read(ruleKey, "intensive");
 $("review-rule").value = ["intensive", "spaced", "quick"].includes(savedRule) ? savedRule : "intensive";
 $("review-rule").addEventListener("change", () => { save(ruleKey, $("review-rule").value); updateSetup(); });
@@ -822,6 +855,6 @@ refreshCategories();
 restoreImages().catch(() => {});
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !session) updateSetup(); });
 setInterval(() => { if (!session && !document.hidden && !$("settings").open) updateSetup(); }, 30_000);
-if ("serviceWorker" in navigator && location.protocol !== "file:" && !window.ECG_PRIVATE_IMAGES) {
-  navigator.serviceWorker.register("./sw.js?v=4", { updateViaCache:"none" }).catch(() => {});
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register("./sw.js?v=5", { updateViaCache:"none" }).catch(() => {});
 }

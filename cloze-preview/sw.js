@@ -1,13 +1,13 @@
 "use strict";
 
-importScripts("./schema-images.js?v=4");
+importScripts("./schema-images.js?v=5");
 
-const cacheName = "ecg-cloze-v4";
+const cacheName = "ecg-cloze-v5";
 const scope = self.registration.scope;
 const appShell = new URL("./app.html", scope).href;
 const legacyShells = new Set([scope, new URL("./index.html", scope).href]);
-const appAssets = ["study.css", "study.js", "deck.js", "image-meta.js", "layouts.js", "diagrams.js",
-  "schema-images.js", "manifest.webmanifest"].map((path) => "./" + path + "?v=4");
+const appAssets = ["study.css", "study.js", "deck.js", "source-recall.js", "image-meta.js", "layouts.js", "diagrams.js",
+  "schema-images.js", "manifest.webmanifest"].map((path) => "./" + path + "?v=5");
 const assets = [appShell, ...appAssets, "../icons/192.png", "../icons/512.png", "../icons/apple.png",
   ...["003", "009", "024", "049"].map((id) => "./sample-images/" + id + ".jpg"),
   ...Object.values(self.ECG_SCHEMA_IMAGES).map((figure) => figure.src),
