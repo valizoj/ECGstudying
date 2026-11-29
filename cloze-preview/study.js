@@ -10,6 +10,11 @@ const sourceDeck = window.ECG_SOURCE_RECALL.map((entry) => ({
   category:baseDeck.find((card) => card.id === entry.source).category,
   recall:true, text:[], masks:[], compare:[],
 }));
+const caseDeck = window.ECG_WAVE_CASES.map((entry) => ({
+  ...entry,
+  category:baseDeck.find((card) => card.id === entry.source).category,
+  waveCase:true, text:[], masks:[], compare:[],
+}));
 const reviewKey = "ecg.cloze.records.v2";
 const ruleKey = "ecg.cloze.rule.v3";
 const customKey = "ecg.cloze.custom.v2";
@@ -73,22 +78,25 @@ function textHoles(card) {
 }
 
 function variants(card, kind) {
-  if (card.recall) return ["recall", "combined"].includes(kind)
-    ? [{ card, mode:"text", group:0, holes:textHoles(card) }] : [];
+  if (card.waveCase) return ["case","combined"].includes(kind)
+    ? [{ card, mode:"case", group:0, holes:card.answers.map((answer,index) => ({id:"c"+(index+1), answer, cue:""})) }] : [];
+  if (card.recall) {
+    if (kind === "hinted") return [{ card, mode:"text", group:0, holes:textHoles(card) }];
+    if (!["recall","combined"].includes(kind)) return [];
+    const statements = window.ECG_WHOLE_GROUPS[card.id]
+      || card.rows.map(([cue,answer]) => cue + "：" + answer);
+    return [{ card, mode:"whole", group:0,
+      holes:statements.map((answer,index) => ({id:"w"+(index+1), answer, cue:""})) }];
+  }
   const groups = [...new Set(card.masks.map((mask) => mask.group))];
   const images = picture(card) ? groups.map((group) => ({
     card, mode: "image", group, holes: card.masks.filter((mask) => mask.group === group),
   })) : [];
   const text = textHoles(card);
   const written = text.length ? [{ card, mode: "text", group: 0, holes: text }] : [];
-  if (kind === "image") return images;
+  if (kind === "image" || kind === "combined") return images;
   if (kind === "text") return written;
-  if (kind === "recall") return card.id.startsWith("追加-") ? images : [];
-  if (kind === "combined") return images;
-  if (card.id === "005") return [...written, ...images.filter((ticket) =>
-    ticket.holes.some((hole) => records[keyFor(ticket, hole)]?.attempts))];
-  return images.length ? [...images, ...written.filter((ticket) =>
-    ticket.holes.some((hole) => records[keyFor(ticket, hole)]?.attempts))] : written;
+  return kind === "recall" && card.id.startsWith("追加-") ? images : [];
 }
 
 function keyFor(ticket, hole) {
@@ -113,7 +121,7 @@ function matchesScope(ticket, hole, scope) {
 }
 
 function searchText(card) {
-  return [card.id, card.title, card.category, card.note, ...(card.rows?.flat() || []),
+  return [card.id, card.source, card.title, card.category, card.note, ...(card.rows?.flat() || []), ...(card.answers || []),
     ...card.text.flat(), ...card.masks.flatMap(({ cue, answer }) => [cue, answer])]
     .join(" ").normalize("NFKC").toLowerCase();
 }
@@ -123,9 +131,12 @@ function makePool() {
   const kind = $("kind").value;
   const category = $("category").value;
   const words = $("search").value.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
-  return [...sourceDeck, ...allCards()].filter((card) =>
-    (!category || card.category === category) && words.every((word) => searchText(card).includes(word))
-  ).flatMap((card) => variants(card, kind)).map((ticket) => {
+  return [...sourceDeck, ...caseDeck, ...allCards()].filter((card) => {
+    if (category && card.category !== category) return false;
+    const source = card.source || card.id;
+    const searchable = searchText(card);
+    return words.every((word) => /^\d{3}$/.test(word) ? source === word : searchable.includes(word));
+  }).flatMap((card) => variants(card, kind)).map((ticket) => {
     const target = ticket.holes.filter((hole) => matchesScope(ticket, hole, scope));
     return { ...ticket, target, scored:new Map(), lastGrade:null };
   }).filter((ticket) => ticket.target.length);
@@ -343,6 +354,48 @@ function writtenContent(ticket) {
   return wrapper;
 }
 
+function cropFigure(card) {
+  const [left,top,right,bottom] = card.crop;
+  const w = right - left;
+  const h = bottom - top;
+  const [width,height] = metadata[card.source].size;
+  const figure = el("figure", "", "study-figure case-plot");
+  const clip = el("div", "", "figure-clip");
+  clip.style.aspectRatio = w + " / " + h;
+  clip.style.maxWidth = Math.round(255 * w / h) + "px";
+  const img = createImage(card);
+  img.alt = "出典画像 " + card.source + " の波形部分";
+  img.style.width = (width / w * 100) + "%";
+  img.style.height = (height / h * 100) + "%";
+  img.style.left = (-left / w * 100) + "%";
+  img.style.top = (-top / h * 100) + "%";
+  clip.append(img);
+  figure.append(clip, el("figcaption", "出典図から波形部分を表示"));
+  return figure;
+}
+
+function wholeContent(ticket) {
+  const { card, holes, target } = ticket;
+  const wrapper = el("div");
+  if (card.waveCase) {
+    const figure = card.crop ? cropFigure(card) : card.plot ? caseWaveform(card.plot) : studyDiagram(card.aid);
+    if (figure) {
+      if (card.aid === "052") figure.querySelector("img")?.setAttribute("alt", "T波に続く小さな波の比較図");
+      wrapper.append(figure);
+    }
+  }
+  wrapper.append(el("p", card.prompt || "見に行く誘導・所見・数値を、先に言葉にする。", "whole-prompt"));
+  const map = el("ol", "", "recall-map");
+  for (const hole of target) {
+    const index = holes.indexOf(hole);
+    const item = el("li");
+    item.append(el("span", String(index+1), "map-number"), makeHole(hole, "whole", index+1));
+    map.append(item);
+  }
+  wrapper.append(map);
+  return wrapper;
+}
+
 function renderTicket() {
   cancelTap();
   activeHole = null;
@@ -354,10 +407,12 @@ function renderTicket() {
   const { card, group, mode } = ticket;
   const heading = el("h2", card.title);
   heading.tabIndex = -1;
+  heading.dataset.cardId = card.id;
   const meta = el("div", "", "card-meta");
   meta.append(el("span", "教材 " + (card.source || card.id) + " · " + card.category),
-    el("span", mode === "image" ? (group ? "画像・別の穴" : "画像") : card.recall ? "詳細" : "要点"));
-  const content = mode === "image" ? imageContent(ticket) : writtenContent(ticket);
+    el("span", mode === "image" ? (group ? "画像・別の穴" : "画像") : mode === "case" ? "図から" : mode === "whole" ? "丸ごと" : card.recall ? "ヒントあり" : "要点"));
+  const content = mode === "image" ? imageContent(ticket)
+    : mode === "whole" || mode === "case" ? wholeContent(ticket) : writtenContent(ticket);
   const actions = el("div", "", "card-actions");
   const reference = button("出典画像", () => viewReferences([card]), "source-link");
   reference.hidden = !metadata[card.source || card.id] && !picture(card);
@@ -388,6 +443,26 @@ function renderTicket() {
     expand.append(preview);
     original.append(el("figcaption", "出典画像"), expand);
   }
+  if (mode === "whole") {
+    const paired = {"009-r01":"case-009a", "009-r02":"case-009b", "013-r01":"case-013a",
+      "013-r02":"case-013b", "033-r01":"case-033a", "033-r02":"case-033b", "042-r03":"case-042"};
+    const peer = caseDeck.find((item) => paired[card.id] ? item.id === paired[card.id]
+      : card.source !== "042" && item.source === card.source);
+    if (peer) {
+      const practice = button("図からも解く", () => {
+        const index = session.queue.findIndex((item) => item.card.id === peer.id);
+        if (index >= 0) {
+          session.position = index;
+        } else {
+          const [variant] = variants(peer, "case");
+          session.position++;
+          session.queue.splice(session.position, 0, { ...variant, target:variant.holes, scored:new Map(), lastGrade:null });
+        }
+        renderTicket();
+      });
+      original.prepend(practice);
+    }
+  }
   const results = button("この回の結果", renderRecap, "next");
   results.hidden = session.position !== session.queue.length-1;
   area.replaceChildren(heading, meta, content, actions, original, results);
@@ -411,8 +486,8 @@ function updateTicketState() {
     if (presentation === "mask") {
       node.textContent = state === "hidden" ? String(number) : "";
       node.setAttribute("aria-label", state === "hidden" ? title : hole.answer);
-    } else if (presentation === "inline") {
-      node.textContent = state === "hidden" ? "空欄" : hole.answer;
+    } else if (presentation === "inline" || presentation === "whole") {
+      node.textContent = state === "hidden" ? (presentation === "whole" ? "思い出してから開く" : "空欄") : hole.answer;
       node.setAttribute("aria-label", state === "hidden" ? title : hole.answer);
     } else {
       node.textContent = String(number);
@@ -835,6 +910,8 @@ $("scope").addEventListener("change", updateSetup);
 $("category").addEventListener("change", updateSetup);
 $("kind").addEventListener("change", updateSetup);
 $("search").addEventListener("input", updateSetup);
+const material = new URLSearchParams(location.search).get("material");
+if (material && Object.hasOwn(metadata, material)) $("search").value = material;
 $("order").value = read(orderKey, "random") === "source" ? "source" : "random";
 $("order").addEventListener("change", () => save(orderKey, $("order").value));
 const savedRule = read(ruleKey, "intensive");
@@ -856,5 +933,5 @@ restoreImages().catch(() => {});
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !session) updateSetup(); });
 setInterval(() => { if (!session && !document.hidden && !$("settings").open) updateSetup(); }, 30_000);
 if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
-  navigator.serviceWorker.register("./sw.js?v=5", { updateViaCache:"none" }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=6", { updateViaCache:"none" }).catch(() => {});
 }

@@ -7,17 +7,18 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="心電図リコール">
   <title>心電図リコール</title>
-  <link rel="stylesheet" href="./study.css?v=5">
-  <link rel="manifest" href="./manifest.webmanifest?v=5">
+  <link rel="stylesheet" href="./study.css?v=6">
+  <link rel="manifest" href="./manifest.webmanifest?v=6">
   <link rel="canonical" href="https://valizoj.github.io/ECGstudying/cloze-preview/app.html">
   <link rel="apple-touch-icon" href="../icons/apple.png">
-  <script defer src="./deck.js?v=5"></script>
-  <script defer src="./source-recall.js?v=5"></script>
-  <script defer src="./image-meta.js?v=5"></script>
-  <script defer src="./layouts.js?v=5"></script>
-  <script defer src="./schema-images.js?v=5"></script>
-  <script defer src="./diagrams.js?v=5"></script>
-  <script defer src="./study.js?v=5"></script>
+  <script defer src="./deck.js?v=6"></script>
+  <script defer src="./source-recall.js?v=6"></script>
+  <script defer src="./image-meta.js?v=6"></script>
+  <script defer src="./layouts.js?v=6"></script>
+  <script defer src="./schema-images.js?v=6"></script>
+  <script defer src="./diagrams.js?v=6"></script>
+  <script defer src="./visual-recall.js?v=6"></script>
+  <script defer src="./study.js?v=6"></script>
 </head>
 <body>
   <header class="top"><div class="wrap top-row">
@@ -32,7 +33,7 @@
         <div class="filters">
           <label>分野<select id="category"></select></label>
           <label>範囲<select id="scope"><option value="due">復習＋未学習</option><option value="weak">×の穴だけ</option><option value="all">全範囲</option></select></label>
-          <label>形式<select id="kind"><option value="recall">出典をまるごと</option><option value="combined">出典＋画像の穴</option><option value="image">画像の穴</option><option value="text">要点・補助図</option></select></label>
+          <label>形式<select id="kind"><option value="combined">丸ごと＋図から判読</option><option value="recall">丸ごと想起</option><option value="case">図から判読</option><option value="hinted">項目ヒントあり</option><option value="image">元図の穴埋め</option><option value="text">要点・補助図</option></select></label>
           <label>出題順<select id="order"><option value="random">ランダム</option><option value="source">教材番号順</option></select></label>
           <label>枚数<select id="limit"><option value="all">全枚</option><option value="10">10枚</option><option value="5">5枚</option></select></label>
         </div>
@@ -95,6 +96,8 @@
       <button id="edit-save" class="accent" type="button" disabled>保存</button>
     </div>
   </dialog>
+
+
 
 
 
